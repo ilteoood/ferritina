@@ -320,23 +320,22 @@ impl FerritinaTools {
         Parameters(args): Parameters<SeedArgs>,
     ) -> Result<Json<SeedResult>, ErrorData> {
         let principal = Self::principal(&parts)?;
-        for entry in &args.entries {
-            Self::require_write(&principal, entry.target)?;
-            require_content(&entry.content)?;
-        }
         let memories: Vec<NewMemory> = args
             .entries
             .iter()
-            .map(|entry| NewMemory {
-                project: entry.project.clone(),
-                target: entry.target,
-                category: entry.category,
-                content: require_content(&entry.content).expect("validated above"),
-                failure_reason: entry.failure_reason.clone(),
-                tool_state: None,
-                corrected_to: None,
+            .map(|entry| {
+                Self::require_write(&principal, entry.target)?;
+                Ok(NewMemory {
+                    project: entry.project.clone(),
+                    target: entry.target,
+                    category: entry.category,
+                    content: require_content(&entry.content)?,
+                    failure_reason: entry.failure_reason.clone(),
+                    tool_state: None,
+                    corrected_to: None,
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, ErrorData>>()?;
         let outcomes = self
             .store
             .seed_entries(&memories)
@@ -518,5 +517,39 @@ mod tests {
         assert_eq!(result.0.inserted, 1);
         assert_eq!(result.0.duplicates, 1);
         assert_eq!(result.0.results.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn seed_is_atomic_when_an_entry_is_invalid() {
+        let store = Arc::new(MemoryStore::open_in_memory().unwrap());
+        let tools = FerritinaTools::new(store.clone());
+        let principal = Principal {
+            name: "memory-only".to_string(),
+            read_access: true,
+            write_access: true,
+            targets: vec![Target::Memory],
+        };
+        let parts = parts_with(principal);
+        let entries = vec![
+            SeedEntry {
+                target: Target::Memory,
+                content: "valid memory entry".to_string(),
+                category: None,
+                project: None,
+                failure_reason: None,
+            },
+            SeedEntry {
+                target: Target::Failure,
+                content: "not permitted for this token".to_string(),
+                category: None,
+                project: None,
+                failure_reason: None,
+            },
+        ];
+        let result = tools
+            .seed(Extension(parts), Parameters(SeedArgs { entries }))
+            .await;
+        assert!(result.is_err());
+        assert_eq!(store.count().unwrap(), 0);
     }
 }

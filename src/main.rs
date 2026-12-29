@@ -96,7 +96,8 @@ async fn main() -> anyhow::Result<()> {
             );
             let allowed: Vec<String> = allowed_hosts
                 .into_iter()
-                .filter(|host| !host.trim().is_empty())
+                .map(|host| host.trim().to_string())
+                .filter(|host| !host.is_empty())
                 .collect();
             let allowed = if allowed.is_empty() {
                 vec!["localhost".to_string(), "127.0.0.1".to_string()]

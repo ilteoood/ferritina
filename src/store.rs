@@ -308,14 +308,20 @@ impl MemoryStore {
                 "SELECT id, project, target, category, content, failure_reason, tool_state,
                         corrected_to, created, last_referenced, hit_count, last_hit_at
                  FROM memories
-                 WHERE content LIKE ?1
+                 WHERE content LIKE ?1 ESCAPE '\\'
                    AND (?2 IS NULL OR target = ?2)
                    AND (?3 IS NULL OR category = ?3)
                    AND (?4 IS NULL OR project = ?4)
                  ORDER BY hit_count DESC, last_hit_at DESC, id DESC
                  LIMIT ?5",
             )?;
-            let pattern = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
+            let pattern = format!(
+                "%{}%",
+                query
+                    .replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_")
+            );
             statement
                 .query_map(
                     params![

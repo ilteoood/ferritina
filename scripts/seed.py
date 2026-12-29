@@ -66,7 +66,7 @@ def parse_file(path: str, target: str) -> list[dict]:
         if target == "failure":
             header = FAILURE_HEADER.match(raw)
             if header:
-                category = header.group("category")
+                category = header.group("category").split("/", 1)[0]
                 content = raw[header.end() :]
 
         metadata = METADATA.search(content)
