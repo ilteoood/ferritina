@@ -4,6 +4,8 @@ use chrono::Utc;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
+use crate::auth::Principal;
+
 pub const SCHEMA: &str = r#"
   CREATE TABLE IF NOT EXISTS memories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -303,8 +305,12 @@ impl MemoryStore {
             return Ok(Vec::new());
         }
         let connection = self.connection();
-        let memories = if query.chars().count() < 3 {
-            let mut statement = connection.prepare(
+        let (sql, first) = if query.chars().count() < 3 {
+            let escaped = query
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            (
                 "SELECT id, project, target, category, content, failure_reason, tool_state,
                         corrected_to, created, last_referenced, hit_count, last_hit_at
                  FROM memories
@@ -314,29 +320,11 @@ impl MemoryStore {
                    AND (?4 IS NULL OR project = ?4)
                  ORDER BY hit_count DESC, last_hit_at DESC, id DESC
                  LIMIT ?5",
-            )?;
-            let pattern = format!(
-                "%{}%",
-                query
-                    .replace('\\', "\\\\")
-                    .replace('%', "\\%")
-                    .replace('_', "\\_")
-            );
-            statement
-                .query_map(
-                    params![
-                        pattern,
-                        params.target.map(|t| t.as_str().to_string()),
-                        params.category.map(|c| c.as_str().to_string()),
-                        params.project,
-                        limit,
-                    ],
-                    Self::row_to_memory,
-                )?
-                .collect::<rusqlite::Result<Vec<_>>>()?
+                format!("%{escaped}%"),
+            )
         } else {
             let escaped = query.replace('"', "\"\"");
-            let mut statement = connection.prepare(
+            (
                 "SELECT m.id, m.project, m.target, m.category, m.content, m.failure_reason, m.tool_state,
                         m.corrected_to, m.created, m.last_referenced, m.hit_count, m.last_hit_at
                  FROM memory_fts
@@ -347,20 +335,22 @@ impl MemoryStore {
                    AND (?4 IS NULL OR m.project = ?4)
                  ORDER BY m.hit_count DESC, m.last_hit_at DESC, m.id DESC
                  LIMIT ?5",
-            )?;
-            statement
-                .query_map(
-                    params![
-                        format!("\"{escaped}\""),
-                        params.target.map(|t| t.as_str().to_string()),
-                        params.category.map(|c| c.as_str().to_string()),
-                        params.project,
-                        limit,
-                    ],
-                    Self::row_to_memory,
-                )?
-                .collect::<rusqlite::Result<Vec<_>>>()?
+                format!("\"{escaped}\""),
+            )
         };
+        let memories = connection
+            .prepare(sql)?
+            .query_map(
+                params![
+                    first,
+                    params.target.map(|t| t.as_str().to_string()),
+                    params.category.map(|c| c.as_str().to_string()),
+                    params.project,
+                    limit,
+                ],
+                Self::row_to_memory,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         for memory in &memories {
             connection.execute(
                 "UPDATE memories SET hit_count = hit_count + 1, last_hit_at = ?1 WHERE id = ?2",
@@ -441,6 +431,54 @@ impl MemoryStore {
         let connection = self.connection();
         connection.query_row("SELECT COUNT(*) FROM memories", [], |row| row.get(0))
     }
+
+    pub fn seed(&self, request: SeedRequest<'_>) -> Result<SeedSummary, SeedError> {
+        let entries: Vec<NewMemory> = request
+            .entries
+            .iter()
+            .map(|entry| {
+                if !request.principal.allows_write(entry.target) {
+                    return Err(SeedError::Forbidden);
+                }
+                let content = entry.content.trim();
+                if content.is_empty() {
+                    return Err(SeedError::EmptyContent);
+                }
+                Ok(NewMemory {
+                    project: entry.project.map(String::from),
+                    target: entry.target,
+                    category: entry.category,
+                    content: content.to_string(),
+                    failure_reason: entry.failure_reason.map(String::from),
+                    tool_state: None,
+                    corrected_to: None,
+                })
+            })
+            .collect::<Result<Vec<_>, SeedError>>()?;
+        Ok(SeedSummary::from_outcomes(
+            self.seed_entries(&entries).map_err(SeedError::Store)?,
+        ))
+    }
+}
+
+pub struct SeedRequest<'a> {
+    pub principal: &'a Principal,
+    pub entries: Vec<SeedRequestEntry<'a>>,
+}
+
+pub struct SeedRequestEntry<'a> {
+    pub target: Target,
+    pub content: &'a str,
+    pub category: Option<Category>,
+    pub project: Option<&'a str>,
+    pub failure_reason: Option<&'a str>,
+}
+
+#[derive(Debug)]
+pub enum SeedError {
+    Forbidden,
+    EmptyContent,
+    Store(rusqlite::Error),
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -448,6 +486,43 @@ impl MemoryStore {
 pub enum SeedOutcome {
     Inserted { id: i64 },
     Duplicate { id: i64 },
+}
+
+pub struct SeedSummary {
+    pub inserted: usize,
+    pub duplicates: usize,
+    pub results: Vec<SeedEntryOutcome>,
+}
+
+pub enum SeedEntryOutcome {
+    Inserted { index: usize, id: i64 },
+    Duplicate { index: usize, id: i64 },
+}
+
+impl SeedSummary {
+    pub fn from_outcomes(outcomes: Vec<SeedOutcome>) -> Self {
+        let mut inserted = 0;
+        let mut duplicates = 0;
+        let results = outcomes
+            .into_iter()
+            .enumerate()
+            .map(|(index, outcome)| match outcome {
+                SeedOutcome::Inserted { id } => {
+                    inserted += 1;
+                    SeedEntryOutcome::Inserted { index, id }
+                }
+                SeedOutcome::Duplicate { id } => {
+                    duplicates += 1;
+                    SeedEntryOutcome::Duplicate { index, id }
+                }
+            })
+            .collect();
+        Self {
+            inserted,
+            duplicates,
+            results,
+        }
+    }
 }
 
 use rusqlite::OptionalExtension;

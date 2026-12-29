@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::Principal;
 use crate::store::{
-    Category, ListParams, Memory, MemoryStore, NewMemory, SearchParams, SeedOutcome, Target,
+    Category, ListParams, Memory, MemoryStore, NewMemory, SearchParams, SeedEntryOutcome,
+    SeedError, SeedRequest, SeedRequestEntry, Target,
 };
 
 pub struct FerritinaTools {
@@ -159,7 +160,10 @@ impl FerritinaTools {
     ) -> Result<Json<AddResult>, ErrorData> {
         let principal = Self::principal(&parts)?;
         Self::require_write(&principal, args.target)?;
-        let content = require_content(&args.content)?;
+        let content = args.content.trim().to_string();
+        if content.is_empty() {
+            return Err(ErrorData::invalid_params("content must not be empty", None));
+        }
         let id = self
             .store
             .insert(&NewMemory {
@@ -264,7 +268,13 @@ impl FerritinaTools {
             Self::require_write(&principal, target)?;
         }
         let content = match &args.content {
-            Some(content) => Some(require_content(content)?),
+            Some(content) => {
+                let trimmed = content.trim().to_string();
+                if trimmed.is_empty() {
+                    return Err(ErrorData::invalid_params("content must not be empty", None));
+                }
+                Some(trimmed)
+            }
             None => None,
         };
         let updated = NewMemory {
@@ -320,64 +330,53 @@ impl FerritinaTools {
         Parameters(args): Parameters<SeedArgs>,
     ) -> Result<Json<SeedResult>, ErrorData> {
         let principal = Self::principal(&parts)?;
-        let memories: Vec<NewMemory> = args
-            .entries
-            .iter()
-            .map(|entry| {
-                Self::require_write(&principal, entry.target)?;
-                Ok(NewMemory {
-                    project: entry.project.clone(),
-                    target: entry.target,
-                    category: entry.category,
-                    content: require_content(&entry.content)?,
-                    failure_reason: entry.failure_reason.clone(),
-                    tool_state: None,
-                    corrected_to: None,
-                })
-            })
-            .collect::<Result<Vec<_>, ErrorData>>()?;
-        let outcomes = self
+        let summary = self
             .store
-            .seed_entries(&memories)
-            .map_err(Self::map_store_error)?;
-        let mut inserted = 0;
-        let mut duplicates = 0;
-        let results = outcomes
-            .into_iter()
-            .enumerate()
-            .map(|(index, outcome)| match outcome {
-                SeedOutcome::Inserted { id } => {
-                    inserted += 1;
-                    SeedEntryResult {
+            .seed(SeedRequest {
+                principal: &principal,
+                entries: args
+                    .entries
+                    .iter()
+                    .map(|entry| SeedRequestEntry {
+                        target: entry.target,
+                        content: &entry.content,
+                        category: entry.category,
+                        project: entry.project.as_deref(),
+                        failure_reason: entry.failure_reason.as_deref(),
+                    })
+                    .collect(),
+            })
+            .map_err(|error| match error {
+                SeedError::Forbidden => ErrorData::invalid_params(
+                    "token is not allowed to write to a requested target",
+                    None,
+                ),
+                SeedError::EmptyContent => {
+                    ErrorData::invalid_params("content must not be empty", None)
+                }
+                SeedError::Store(error) => Self::map_store_error(error),
+            })?;
+        Ok(Json(SeedResult {
+            inserted: summary.inserted,
+            duplicates: summary.duplicates,
+            results: summary
+                .results
+                .into_iter()
+                .map(|outcome| match outcome {
+                    SeedEntryOutcome::Inserted { index, id } => SeedEntryResult {
                         index,
                         outcome: "inserted",
                         id,
-                    }
-                }
-                SeedOutcome::Duplicate { id } => {
-                    duplicates += 1;
-                    SeedEntryResult {
+                    },
+                    SeedEntryOutcome::Duplicate { index, id } => SeedEntryResult {
                         index,
                         outcome: "duplicate",
                         id,
-                    }
-                }
-            })
-            .collect();
-        Ok(Json(SeedResult {
-            inserted,
-            duplicates,
-            results,
+                    },
+                })
+                .collect(),
         }))
     }
-}
-
-fn require_content(content: &str) -> Result<String, ErrorData> {
-    let trimmed = content.trim();
-    if trimmed.is_empty() {
-        return Err(ErrorData::invalid_params("content must not be empty", None));
-    }
-    Ok(trimmed.to_string())
 }
 
 #[tool_handler]

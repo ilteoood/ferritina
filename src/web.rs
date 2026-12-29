@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::auth::Principal;
 use crate::mcp;
 use crate::store::{
-    Category, ListParams, Memory, MemoryStore, NewMemory, SearchParams, SeedOutcome, Target,
+    Category, ListParams, Memory, MemoryStore, NewMemory, SearchParams, SeedEntryOutcome,
+    SeedError, SeedRequest, SeedRequestEntry, Target,
 };
 
 pub const UI_HTML: &str = include_str!("../ui/index.html");
@@ -297,59 +298,46 @@ pub async fn seed_memories(
     State(state): State<AppState>,
     Json(body): Json<SeedBody>,
 ) -> Result<Json<SeedResultBody>, StatusCode> {
-    for entry in &body.entries {
-        if !principal.allows_write(entry.target) {
-            return Err(forbidden());
-        }
-        if entry.content.trim().is_empty() {
-            return Err(StatusCode::BAD_REQUEST);
-        }
-    }
-    let memories: Vec<NewMemory> = body
-        .entries
-        .iter()
-        .map(|entry| NewMemory {
-            project: entry.project.clone(),
-            target: entry.target,
-            category: entry.category,
-            content: entry.content.trim().to_string(),
-            failure_reason: entry.failure_reason.clone(),
-            tool_state: None,
-            corrected_to: None,
-        })
-        .collect();
-    let outcomes = state
+    let summary = state
         .store
-        .seed_entries(&memories)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let mut inserted = 0;
-    let mut duplicates = 0;
-    let results = outcomes
-        .into_iter()
-        .enumerate()
-        .map(|(index, outcome)| match outcome {
-            SeedOutcome::Inserted { id } => {
-                inserted += 1;
-                SeedEntryResultBody {
+        .seed(SeedRequest {
+            principal: &principal,
+            entries: body
+                .entries
+                .iter()
+                .map(|entry| SeedRequestEntry {
+                    target: entry.target,
+                    content: &entry.content,
+                    category: entry.category,
+                    project: entry.project.as_deref(),
+                    failure_reason: entry.failure_reason.as_deref(),
+                })
+                .collect(),
+        })
+        .map_err(|error| match error {
+            SeedError::Forbidden => forbidden(),
+            SeedError::EmptyContent => StatusCode::BAD_REQUEST,
+            SeedError::Store(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        })?;
+    Ok(Json(SeedResultBody {
+        inserted: summary.inserted,
+        duplicates: summary.duplicates,
+        results: summary
+            .results
+            .into_iter()
+            .map(|outcome| match outcome {
+                SeedEntryOutcome::Inserted { index, id } => SeedEntryResultBody {
                     index,
                     outcome: "inserted",
                     id,
-                }
-            }
-            SeedOutcome::Duplicate { id } => {
-                duplicates += 1;
-                SeedEntryResultBody {
+                },
+                SeedEntryOutcome::Duplicate { index, id } => SeedEntryResultBody {
                     index,
                     outcome: "duplicate",
                     id,
-                }
-            }
-        })
-        .collect();
-    Ok(Json(SeedResultBody {
-        inserted,
-        duplicates,
-        results,
+                },
+            })
+            .collect(),
     }))
 }
 
