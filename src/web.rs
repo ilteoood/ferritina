@@ -7,11 +7,11 @@ use axum::{
     response::{Html, IntoResponse},
 };
 use chrono::Utc;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::auth::Principal;
 use crate::mcp;
-use crate::store::{Category, ListParams, Memory, MemoryStore, NewMemory, SearchParams, Target};
+use crate::store::{Category, ListParams, Memory, MemoryStore, NewMemory, SearchParams, SeedOutcome, Target};
 
 pub const UI_HTML: &str = include_str!("../ui/index.html");
 
@@ -56,6 +56,33 @@ pub struct UpdateBody {
     pub content: Option<String>,
 }
 
+#[derive(Serialize)]
+pub struct SeedEntryResultBody {
+    pub index: usize,
+    pub outcome: &'static str,
+    pub id: i64,
+}
+
+#[derive(Serialize)]
+pub struct SeedResultBody {
+    pub inserted: usize,
+    pub duplicates: usize,
+    pub results: Vec<SeedEntryResultBody>,
+}
+
+#[derive(Deserialize)]
+pub struct SeedBody {
+    pub entries: Vec<SeedEntryBody>,
+}
+
+#[derive(Deserialize)]
+pub struct SeedEntryBody {
+    pub target: Target,
+    pub category: Option<Category>,
+    pub project: Option<String>,
+    pub content: String,
+}
+
 pub fn router(state: AppState, allowed_hosts: Vec<String>) -> Router {
     let mcp = mcp::streamable_http_service(state.store.clone(), allowed_hosts);
 
@@ -66,6 +93,7 @@ pub fn router(state: AppState, allowed_hosts: Vec<String>) -> Router {
             axum::routing::get(list_memories).post(create_memory),
         )
         .route("/api/memories/search", axum::routing::post(search_memories))
+        .route("/api/memories/seed", axum::routing::post(seed_memories))
         .route(
             "/api/memories/{id}",
             axum::routing::patch(update_memory).delete(delete_memory),
@@ -250,6 +278,60 @@ pub async fn update_memory(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)
         .map(Json)
+}
+
+pub async fn seed_memories(
+    AuthenticatedPrincipal(principal): AuthenticatedPrincipal,
+    State(state): State<AppState>,
+    Json(body): Json<SeedBody>,
+) -> Result<Json<SeedResultBody>, StatusCode> {
+    let mut inserted = 0;
+    let mut duplicates = 0;
+    let mut results = Vec::with_capacity(body.entries.len());
+    for (index, entry) in body.entries.iter().enumerate() {
+        if !principal.allows_write(entry.target) {
+            return Err(forbidden(entry.target));
+        }
+        let content = entry.content.trim();
+        if content.is_empty() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        match state
+            .store
+            .seed_entry(&NewMemory {
+                project: entry.project.clone(),
+                target: entry.target,
+                category: entry.category,
+                content: content.to_string(),
+                failure_reason: None,
+                tool_state: None,
+                corrected_to: None,
+            })
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        {
+            SeedOutcome::Inserted { id } => {
+                inserted += 1;
+                results.push(SeedEntryResultBody {
+                    index,
+                    outcome: "inserted",
+                    id,
+                });
+            }
+            SeedOutcome::Duplicate { id } => {
+                duplicates += 1;
+                results.push(SeedEntryResultBody {
+                    index,
+                    outcome: "duplicate",
+                    id,
+                });
+            }
+        }
+    }
+    Ok(Json(SeedResultBody {
+        inserted,
+        duplicates,
+        results,
+    }))
 }
 
 pub async fn delete_memory(
