@@ -28,6 +28,11 @@ enum Commands {
         #[command(subcommand)]
         command: TokenCommands,
     },
+    /// Exit non-zero when the server is not answering
+    Healthcheck {
+        #[arg(long, env = "FERRITINA_PORT", default_value_t = 8080)]
+        port: u16,
+    },
 }
 
 #[derive(Subcommand)]
@@ -124,6 +129,16 @@ async fn main() -> anyhow::Result<()> {
                         );
                     }
                 }
+            }
+        }
+        Commands::Healthcheck { port } => {
+            let address = format!("http://127.0.0.1:{port}/health");
+            let response = reqwest::get(&address)
+                .await
+                .with_context(|| format!("healthcheck request to {address}"))?;
+            if !response.status().is_success() {
+                eprintln!("healthcheck failed: HTTP {}", response.status());
+                std::process::exit(1);
             }
         }
     }
