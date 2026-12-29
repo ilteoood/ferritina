@@ -252,19 +252,21 @@ impl MemoryStore {
     pub fn seed_entry(&self, entry: &NewMemory) -> rusqlite::Result<SeedOutcome> {
         let existing: Option<i64> = {
             let connection = self.connection();
-            connection.query_row(
-                "SELECT id FROM memories WHERE target = ?1
+            connection
+                .query_row(
+                    "SELECT id FROM memories WHERE target = ?1
                  AND ((category IS NULL AND ?2 IS NULL) OR category = ?2)
                  AND ((project IS NULL AND ?3 IS NULL) OR project = ?3)
                  AND content = ?4",
-                params![
-                    entry.target.as_str(),
-                    entry.category.map(|c| c.as_str().to_string()),
-                    entry.project,
-                    entry.content,
-                ],
-                |row| row.get(0),
-            ).ok()
+                    params![
+                        entry.target.as_str(),
+                        entry.category.map(|c| c.as_str().to_string()),
+                        entry.project,
+                        entry.content,
+                    ],
+                    |row| row.get(0),
+                )
+                .ok()
         };
         match existing {
             Some(id) => Ok(SeedOutcome::Duplicate { id }),

@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::Principal;
 use crate::mcp;
-use crate::store::{Category, ListParams, Memory, MemoryStore, NewMemory, SearchParams, SeedOutcome, Target};
+use crate::store::{
+    Category, ListParams, Memory, MemoryStore, NewMemory, SearchParams, SeedOutcome, Target,
+};
 
 pub const UI_HTML: &str = include_str!("../ui/index.html");
 
@@ -263,7 +265,9 @@ pub async fn update_memory(
         project: body.project.or(existing.project),
         target: body.target.unwrap_or(existing.target),
         category: body.category.or(existing.category),
-        content: content.flatten().unwrap_or_else(|| existing.content.clone()),
+        content: content
+            .flatten()
+            .unwrap_or_else(|| existing.content.clone()),
         failure_reason: existing.failure_reason,
         tool_state: existing.tool_state,
         corrected_to: existing.corrected_to,
@@ -368,7 +372,10 @@ mod tests {
             version: "test".to_string(),
             db_ok: true,
         };
-        let router = router(state, vec!["localhost".to_string(), "127.0.0.1".to_string()]);
+        let router = router(
+            state,
+            vec!["localhost".to_string(), "127.0.0.1".to_string()],
+        );
         (router, store)
     }
 
@@ -386,7 +393,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(value["db_ok"], true);
         assert_eq!(value["version"], "test");

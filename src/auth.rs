@@ -131,9 +131,7 @@ mod tests {
     #[test]
     fn issue_and_lookup_round_trip() {
         let connection = Connection::open_in_memory().unwrap();
-        connection
-            .execute_batch(crate::store::SCHEMA)
-            .unwrap();
+        connection.execute_batch(crate::store::SCHEMA).unwrap();
         let token = issue_token(
             &connection,
             "pi",
@@ -152,9 +150,7 @@ mod tests {
     #[test]
     fn empty_allowlist_means_all_targets() {
         let connection = Connection::open_in_memory().unwrap();
-        connection
-            .execute_batch(crate::store::SCHEMA)
-            .unwrap();
+        connection.execute_batch(crate::store::SCHEMA).unwrap();
         let token = issue_token(&connection, "full", true, true, &[]).unwrap();
         let principal = lookup_principal(&connection, &token).unwrap();
         assert!(principal.allows_read(Target::Failure));
@@ -164,9 +160,7 @@ mod tests {
     #[test]
     fn revoke_removes_token() {
         let connection = Connection::open_in_memory().unwrap();
-        connection
-            .execute_batch(crate::store::SCHEMA)
-            .unwrap();
+        connection.execute_batch(crate::store::SCHEMA).unwrap();
         let token = issue_token(&connection, "temp", true, false, &[]).unwrap();
         assert!(lookup_principal(&connection, &token).is_some());
         assert!(revoke_token(&connection, "temp").unwrap());

@@ -9,7 +9,9 @@ use rmcp::{tool, tool_handler, tool_router};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::Principal;
-use crate::store::{Category, ListParams, Memory, MemoryStore, NewMemory, SearchParams, SeedOutcome, Target};
+use crate::store::{
+    Category, ListParams, Memory, MemoryStore, NewMemory, SearchParams, SeedOutcome, Target,
+};
 
 pub struct FerritinaTools {
     store: Arc<MemoryStore>,
@@ -33,7 +35,10 @@ impl FerritinaTools {
             Ok(())
         } else {
             Err(ErrorData::invalid_params(
-                format!("token is not allowed to write to target '{target}'", target = target.as_str()),
+                format!(
+                    "token is not allowed to write to target '{target}'",
+                    target = target.as_str()
+                ),
                 None,
             ))
         }
@@ -44,7 +49,10 @@ impl FerritinaTools {
             Ok(())
         } else {
             Err(ErrorData::invalid_params(
-                format!("token is not allowed to read target '{target}'", target = target.as_str()),
+                format!(
+                    "token is not allowed to read target '{target}'",
+                    target = target.as_str()
+                ),
                 None,
             ))
         }
@@ -164,7 +172,10 @@ impl FerritinaTools {
                 corrected_to: None,
             })
             .map_err(Self::map_store_error)?;
-        Ok(Json(AddResult { id, target: args.target }))
+        Ok(Json(AddResult {
+            id,
+            target: args.target,
+        }))
     }
 
     #[tool(
@@ -233,7 +244,9 @@ impl FerritinaTools {
             .store
             .get(args.id)
             .map_err(Self::map_store_error)?
-            .ok_or_else(|| ErrorData::invalid_params(format!("memory {} not found", args.id), None))?;
+            .ok_or_else(|| {
+                ErrorData::invalid_params(format!("memory {} not found", args.id), None)
+            })?;
         Self::require_write(&principal, existing.target)?;
         if let Some(target) = args.target {
             Self::require_write(&principal, target)?;
@@ -275,7 +288,9 @@ impl FerritinaTools {
             .store
             .get(args.id)
             .map_err(Self::map_store_error)?
-            .ok_or_else(|| ErrorData::invalid_params(format!("memory {} not found", args.id), None))?;
+            .ok_or_else(|| {
+                ErrorData::invalid_params(format!("memory {} not found", args.id), None)
+            })?;
         Self::require_write(&principal, existing.target)?;
         self.store
             .delete(args.id)

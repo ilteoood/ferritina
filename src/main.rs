@@ -6,7 +6,11 @@ use clap::{Parser, Subcommand};
 use ferritina::store::{MemoryStore, Target};
 
 #[derive(Parser)]
-#[command(name = "ferritina", about = "Hosted second brain for AI coding harnesses", version)]
+#[command(
+    name = "ferritina",
+    about = "Hosted second brain for AI coding harnesses",
+    version
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -49,7 +53,10 @@ enum TokenCommands {
         write: bool,
     },
     /// Revoke a token by name
-    Revoke { #[arg(long)] name: String },
+    Revoke {
+        #[arg(long)]
+        name: String,
+    },
     /// List tokens
     List,
 }
@@ -99,9 +106,7 @@ async fn main() -> anyhow::Result<()> {
         Commands::Token { command } => {
             let db_path = std::env::var("FERRITINA_DB_PATH")
                 .unwrap_or_else(|_| "/data/ferritina.db".to_string());
-            let store = Arc::new(
-                MemoryStore::open(db_path.as_str()).context("opening database")?,
-            );
+            let store = Arc::new(MemoryStore::open(db_path.as_str()).context("opening database")?);
             match command {
                 TokenCommands::Issue {
                     name,
