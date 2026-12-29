@@ -66,11 +66,9 @@ pub async fn serve(
     allowed_hosts: Vec<String>,
     version: String,
 ) -> anyhow::Result<()> {
-    let db_ok = store.count().is_ok();
     let state = web::AppState {
         store: store.clone(),
         version,
-        db_ok,
     };
     let app = web::router(state, allowed_hosts);
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;

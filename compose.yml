@@ -1,6 +1,8 @@
 services:
   ferritina:
-    build: .
+    build:
+      context: .
+      target: runtime
     image: ferritina:latest
     restart: unless-stopped
     environment:
@@ -10,7 +12,7 @@ services:
     volumes:
       - ferritina-data:/data
     healthcheck:
-      test: ["CMD-SHELL", "ferritina healthcheck || exit 1"]
+      test: ["CMD", "/usr/local/bin/ferritina", "healthcheck"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -19,7 +21,9 @@ services:
       - "127.0.0.1:8080:8080"
 
   backup:
-    image: ferritina:latest
+    build:
+      context: .
+      target: backup
     restart: unless-stopped
     depends_on:
       ferritina:
@@ -32,9 +36,6 @@ services:
       AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
     volumes:
       - ferritina-data:/data
-      - ./scripts:/scripts:ro
-    entrypoint: ["/bin/sh", "-c"]
-    command: ["while true; do /scripts/backup.sh; sleep 3600; done"]
 
 volumes:
   ferritina-data:

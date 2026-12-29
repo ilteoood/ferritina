@@ -249,66 +249,112 @@ impl MemoryStore {
         Ok(connection.last_insert_rowid())
     }
 
-    pub fn seed_entry(&self, entry: &NewMemory) -> rusqlite::Result<SeedOutcome> {
-        let existing: Option<i64> = {
-            let connection = self.connection();
-            connection
+    pub fn seed_entries(&self, entries: &[NewMemory]) -> rusqlite::Result<Vec<SeedOutcome>> {
+        let connection = self.connection();
+        let transaction = connection.unchecked_transaction()?;
+        let mut outcomes = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let existing: Option<i64> = transaction
                 .query_row(
                     "SELECT id FROM memories WHERE target = ?1
-                 AND ((category IS NULL AND ?2 IS NULL) OR category = ?2)
-                 AND ((project IS NULL AND ?3 IS NULL) OR project = ?3)
-                 AND content = ?4",
+                     AND ((category IS NULL AND ?2 IS NULL) OR category = ?2)
+                     AND ((project IS NULL AND ?3 IS NULL) OR project = ?3)
+                     AND content = ?4",
                     params![
                         entry.target.as_str(),
                         entry.category.map(|c| c.as_str().to_string()),
                         entry.project,
-                        entry.content,
+                        entry.content
                     ],
                     |row| row.get(0),
                 )
-                .ok()
-        };
-        match existing {
-            Some(id) => Ok(SeedOutcome::Duplicate { id }),
-            None => Ok(SeedOutcome::Inserted {
-                id: self.insert(entry)?,
-            }),
+                .ok();
+            match existing {
+                Some(id) => outcomes.push(SeedOutcome::Duplicate { id }),
+                None => {
+                    let now = Utc::now().to_rfc3339();
+                    transaction.execute(
+                        "INSERT INTO memories (project, target, category, content, failure_reason, tool_state, corrected_to, created, last_referenced)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                        params![
+                            entry.project,
+                            entry.target.as_str(),
+                            entry.category.map(|c| c.as_str().to_string()),
+                            entry.content,
+                            entry.failure_reason,
+                            entry.tool_state,
+                            entry.corrected_to,
+                            now,
+                        ],
+                    )?;
+                    outcomes.push(SeedOutcome::Inserted {
+                        id: transaction.last_insert_rowid(),
+                    });
+                }
+            }
         }
+        transaction.commit()?;
+        Ok(outcomes)
     }
-
     pub fn search(&self, params: &SearchParams) -> rusqlite::Result<Vec<Memory>> {
         let limit = params.limit.unwrap_or(20).clamp(1, 200);
         let query = params.query.trim();
         if query.is_empty() {
             return Ok(Vec::new());
         }
-        let escaped = query.replace('"', "\"\"");
         let connection = self.connection();
-        let mut statement = connection.prepare(
-            "SELECT m.id, m.project, m.target, m.category, m.content, m.failure_reason, m.tool_state,
-                    m.corrected_to, m.created, m.last_referenced, m.hit_count, m.last_hit_at
-             FROM memory_fts
-             JOIN memories m ON m.id = memory_fts.rowid
-             WHERE memory_fts MATCH ?1
-               AND (?2 IS NULL OR m.target = ?2)
-               AND (?3 IS NULL OR m.category = ?3)
-               AND (?4 IS NULL OR m.project = ?4)
-             ORDER BY m.hit_count DESC, m.last_hit_at DESC, m.id DESC
-             LIMIT ?5",
-        )?;
-        let memories = statement
-            .query_map(
-                params![
-                    format!("\"{escaped}\""),
-                    params.target.map(|t| t.as_str().to_string()),
-                    params.category.map(|c| c.as_str().to_string()),
-                    params.project,
-                    limit,
-                ],
-                Self::row_to_memory,
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        drop(statement);
+        let memories = if query.chars().count() < 3 {
+            let mut statement = connection.prepare(
+                "SELECT id, project, target, category, content, failure_reason, tool_state,
+                        corrected_to, created, last_referenced, hit_count, last_hit_at
+                 FROM memories
+                 WHERE content LIKE ?1
+                   AND (?2 IS NULL OR target = ?2)
+                   AND (?3 IS NULL OR category = ?3)
+                   AND (?4 IS NULL OR project = ?4)
+                 ORDER BY hit_count DESC, last_hit_at DESC, id DESC
+                 LIMIT ?5",
+            )?;
+            let pattern = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
+            statement
+                .query_map(
+                    params![
+                        pattern,
+                        params.target.map(|t| t.as_str().to_string()),
+                        params.category.map(|c| c.as_str().to_string()),
+                        params.project,
+                        limit,
+                    ],
+                    Self::row_to_memory,
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        } else {
+            let escaped = query.replace('"', "\"\"");
+            let mut statement = connection.prepare(
+                "SELECT m.id, m.project, m.target, m.category, m.content, m.failure_reason, m.tool_state,
+                        m.corrected_to, m.created, m.last_referenced, m.hit_count, m.last_hit_at
+                 FROM memory_fts
+                 JOIN memories m ON m.id = memory_fts.rowid
+                 WHERE memory_fts MATCH ?1
+                   AND (?2 IS NULL OR m.target = ?2)
+                   AND (?3 IS NULL OR m.category = ?3)
+                   AND (?4 IS NULL OR m.project = ?4)
+                 ORDER BY m.hit_count DESC, m.last_hit_at DESC, m.id DESC
+                 LIMIT ?5",
+            )?;
+            statement
+                .query_map(
+                    params![
+                        format!("\"{escaped}\""),
+                        params.target.map(|t| t.as_str().to_string()),
+                        params.category.map(|c| c.as_str().to_string()),
+                        params.project,
+                        limit,
+                    ],
+                    Self::row_to_memory,
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
         for memory in &memories {
             connection.execute(
                 "UPDATE memories SET hit_count = hit_count + 1, last_hit_at = ?1 WHERE id = ?2",
@@ -468,12 +514,14 @@ mod tests {
     #[test]
     fn seed_dedupes_identical_entries() {
         let store = MemoryStore::open_in_memory().unwrap();
-        let first = store.seed_entry(&sample()).unwrap();
-        let second = store.seed_entry(&sample()).unwrap();
-        assert!(matches!(first, SeedOutcome::Inserted { .. }));
-        match second {
+        let first = store.seed_entries(&[sample()]).unwrap();
+        let second = store.seed_entries(&[sample()]).unwrap();
+        assert!(matches!(first[0], SeedOutcome::Inserted { .. }));
+        match &second[0] {
             SeedOutcome::Duplicate { id } => {
-                assert!(matches!(first, SeedOutcome::Inserted { id: first_id } if first_id == id));
+                assert!(
+                    matches!(first[0], SeedOutcome::Inserted { id: first_id } if first_id == *id)
+                );
             }
             other => panic!("expected duplicate, got {other:?}"),
         }

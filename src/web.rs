@@ -21,7 +21,6 @@ pub const UI_HTML: &str = include_str!("../ui/index.html");
 pub struct AppState {
     pub store: Arc<MemoryStore>,
     pub version: String,
-    pub db_ok: bool,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +38,7 @@ pub struct CreateBody {
     pub content: String,
     pub category: Option<Category>,
     pub project: Option<String>,
+    pub failure_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -56,6 +56,7 @@ pub struct UpdateBody {
     pub category: Option<Category>,
     pub project: Option<String>,
     pub content: Option<String>,
+    pub failure_reason: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -83,6 +84,7 @@ pub struct SeedEntryBody {
     pub category: Option<Category>,
     pub project: Option<String>,
     pub content: String,
+    pub failure_reason: Option<String>,
 }
 
 pub fn router(state: AppState, allowed_hosts: Vec<String>) -> Router {
@@ -111,13 +113,14 @@ pub fn router(state: AppState, allowed_hosts: Vec<String>) -> Router {
 }
 
 pub async fn health(State(state): State<AppState>) -> impl IntoResponse {
+    let db_ok = state.store.count().is_ok();
     let body = serde_json::json!({
         "version": state.version,
-        "db_ok": state.db_ok,
+        "db_ok": db_ok,
         "time": Utc::now().to_rfc3339(),
     });
     (
-        if state.db_ok {
+        if db_ok {
             StatusCode::OK
         } else {
             StatusCode::SERVICE_UNAVAILABLE
@@ -128,8 +131,7 @@ pub async fn health(State(state): State<AppState>) -> impl IntoResponse {
 
 pub struct AuthenticatedPrincipal(Principal);
 
-fn forbidden(target: Target) -> StatusCode {
-    let _ = target;
+fn forbidden() -> StatusCode {
     StatusCode::FORBIDDEN
 }
 
@@ -166,10 +168,13 @@ pub async fn list_memories(
         Some(value) => Some(Category::parse(value).ok_or(StatusCode::BAD_REQUEST)?),
         None => None,
     };
+    if target.is_none() && !principal.targets.is_empty() {
+        return Err(forbidden());
+    }
     if let Some(target) = target
         && !principal.allows_read(target)
     {
-        return Err(forbidden(target));
+        return Err(forbidden());
     }
     let memories = state
         .store
@@ -190,7 +195,7 @@ pub async fn create_memory(
     Json(body): Json<CreateBody>,
 ) -> Result<impl IntoResponse, StatusCode> {
     if !principal.allows_write(body.target) {
-        return Err(forbidden(body.target));
+        return Err(forbidden());
     }
     let content = body.content.trim();
     if content.is_empty() {
@@ -203,7 +208,7 @@ pub async fn create_memory(
             target: body.target,
             category: body.category,
             content: content.to_string(),
-            failure_reason: None,
+            failure_reason: body.failure_reason,
             tool_state: None,
             corrected_to: None,
         })
@@ -216,10 +221,13 @@ pub async fn search_memories(
     State(state): State<AppState>,
     Json(body): Json<SearchBody>,
 ) -> Result<Json<Vec<Memory>>, StatusCode> {
+    if body.target.is_none() && !principal.targets.is_empty() {
+        return Err(forbidden());
+    }
     if let Some(target) = body.target
         && !principal.allows_read(target)
     {
-        return Err(forbidden(target));
+        return Err(forbidden());
     }
     let memories = state
         .store
@@ -246,12 +254,12 @@ pub async fn update_memory(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
     if !principal.allows_write(existing.target) {
-        return Err(forbidden(existing.target));
+        return Err(forbidden());
     }
     if let Some(target) = body.target
         && !principal.allows_write(target)
     {
-        return Err(forbidden(target));
+        return Err(forbidden());
     }
     let content = body.content.map(|content| {
         let trimmed = content.trim();
@@ -268,7 +276,7 @@ pub async fn update_memory(
         content: content
             .flatten()
             .unwrap_or_else(|| existing.content.clone()),
-        failure_reason: existing.failure_reason,
+        failure_reason: body.failure_reason.or(existing.failure_reason),
         tool_state: existing.tool_state,
         corrected_to: existing.corrected_to,
     };
@@ -289,48 +297,55 @@ pub async fn seed_memories(
     State(state): State<AppState>,
     Json(body): Json<SeedBody>,
 ) -> Result<Json<SeedResultBody>, StatusCode> {
-    let mut inserted = 0;
-    let mut duplicates = 0;
-    let mut results = Vec::with_capacity(body.entries.len());
-    for (index, entry) in body.entries.iter().enumerate() {
+    for entry in &body.entries {
         if !principal.allows_write(entry.target) {
-            return Err(forbidden(entry.target));
+            return Err(forbidden());
         }
-        let content = entry.content.trim();
-        if content.is_empty() {
+        if entry.content.trim().is_empty() {
             return Err(StatusCode::BAD_REQUEST);
         }
-        match state
-            .store
-            .seed_entry(&NewMemory {
-                project: entry.project.clone(),
-                target: entry.target,
-                category: entry.category,
-                content: content.to_string(),
-                failure_reason: None,
-                tool_state: None,
-                corrected_to: None,
-            })
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        {
+    }
+    let memories: Vec<NewMemory> = body
+        .entries
+        .iter()
+        .map(|entry| NewMemory {
+            project: entry.project.clone(),
+            target: entry.target,
+            category: entry.category,
+            content: entry.content.trim().to_string(),
+            failure_reason: entry.failure_reason.clone(),
+            tool_state: None,
+            corrected_to: None,
+        })
+        .collect();
+    let outcomes = state
+        .store
+        .seed_entries(&memories)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut inserted = 0;
+    let mut duplicates = 0;
+    let results = outcomes
+        .into_iter()
+        .enumerate()
+        .map(|(index, outcome)| match outcome {
             SeedOutcome::Inserted { id } => {
                 inserted += 1;
-                results.push(SeedEntryResultBody {
+                SeedEntryResultBody {
                     index,
                     outcome: "inserted",
                     id,
-                });
+                }
             }
             SeedOutcome::Duplicate { id } => {
                 duplicates += 1;
-                results.push(SeedEntryResultBody {
+                SeedEntryResultBody {
                     index,
                     outcome: "duplicate",
                     id,
-                });
+                }
             }
-        }
-    }
+        })
+        .collect();
     Ok(Json(SeedResultBody {
         inserted,
         duplicates,
@@ -349,7 +364,7 @@ pub async fn delete_memory(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
     if !principal.allows_write(existing.target) {
-        return Err(forbidden(existing.target));
+        return Err(forbidden());
     }
     state
         .store
@@ -370,7 +385,6 @@ mod tests {
         let state = AppState {
             store: store.clone(),
             version: "test".to_string(),
-            db_ok: true,
         };
         let router = router(
             state,

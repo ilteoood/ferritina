@@ -47,10 +47,10 @@ enum TokenCommands {
         name: String,
         #[arg(long, value_delimiter = ',')]
         targets: Vec<TargetArg>,
-        #[arg(long, default_value_t = true)]
-        read: bool,
-        #[arg(long, default_value_t = true)]
-        write: bool,
+        #[arg(long, default_value_t = false)]
+        deny_read: bool,
+        #[arg(long, default_value_t = false)]
+        deny_write: bool,
     },
     /// Revoke a token by name
     Revoke {
@@ -94,10 +94,14 @@ async fn main() -> anyhow::Result<()> {
                 MemoryStore::open(db.to_str().context("database path is not valid UTF-8")?)
                     .context("opening database")?,
             );
-            let allowed = if allowed_hosts.is_empty() {
+            let allowed: Vec<String> = allowed_hosts
+                .into_iter()
+                .filter(|host| !host.trim().is_empty())
+                .collect();
+            let allowed = if allowed.is_empty() {
                 vec!["localhost".to_string(), "127.0.0.1".to_string()]
             } else {
-                allowed_hosts
+                allowed
             };
             ferritina::mcp::serve(store, port, allowed, env!("CARGO_PKG_VERSION").to_string())
                 .await
@@ -111,11 +115,11 @@ async fn main() -> anyhow::Result<()> {
                 TokenCommands::Issue {
                     name,
                     targets,
-                    read,
-                    write,
+                    deny_read,
+                    deny_write,
                 } => {
                     let targets: Vec<Target> = targets.into_iter().map(Target::from).collect();
-                    let token = store.issue_token(&name, read, write, &targets)?;
+                    let token = store.issue_token(&name, !deny_read, !deny_write, &targets)?;
                     println!("{token}");
                 }
                 TokenCommands::Revoke { name } => {

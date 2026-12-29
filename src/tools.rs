@@ -188,6 +188,12 @@ impl FerritinaTools {
         Parameters(args): Parameters<SearchArgs>,
     ) -> Result<Json<Vec<Memory>>, ErrorData> {
         let principal = Self::principal(&parts)?;
+        if args.target.is_none() && !principal.targets.is_empty() {
+            return Err(ErrorData::invalid_params(
+                "restricted tokens must specify a target",
+                None,
+            ));
+        }
         if let Some(target) = args.target {
             Self::require_read(&principal, target)?;
         }
@@ -214,6 +220,12 @@ impl FerritinaTools {
         Parameters(args): Parameters<ListArgs>,
     ) -> Result<Json<Vec<Memory>>, ErrorData> {
         let principal = Self::principal(&parts)?;
+        if args.target.is_none() && !principal.targets.is_empty() {
+            return Err(ErrorData::invalid_params(
+                "restricted tokens must specify a target",
+                None,
+            ));
+        }
         if let Some(target) = args.target {
             Self::require_read(&principal, target)?;
         }
@@ -308,43 +320,51 @@ impl FerritinaTools {
         Parameters(args): Parameters<SeedArgs>,
     ) -> Result<Json<SeedResult>, ErrorData> {
         let principal = Self::principal(&parts)?;
+        for entry in &args.entries {
+            Self::require_write(&principal, entry.target)?;
+            require_content(&entry.content)?;
+        }
+        let memories: Vec<NewMemory> = args
+            .entries
+            .iter()
+            .map(|entry| NewMemory {
+                project: entry.project.clone(),
+                target: entry.target,
+                category: entry.category,
+                content: require_content(&entry.content).expect("validated above"),
+                failure_reason: entry.failure_reason.clone(),
+                tool_state: None,
+                corrected_to: None,
+            })
+            .collect();
+        let outcomes = self
+            .store
+            .seed_entries(&memories)
+            .map_err(Self::map_store_error)?;
         let mut inserted = 0;
         let mut duplicates = 0;
-        let mut results = Vec::with_capacity(args.entries.len());
-        for (index, entry) in args.entries.iter().enumerate() {
-            Self::require_write(&principal, entry.target)?;
-            let content = require_content(&entry.content)?;
-            match self
-                .store
-                .seed_entry(&NewMemory {
-                    project: entry.project.clone(),
-                    target: entry.target,
-                    category: entry.category,
-                    content,
-                    failure_reason: entry.failure_reason.clone(),
-                    tool_state: None,
-                    corrected_to: None,
-                })
-                .map_err(Self::map_store_error)?
-            {
+        let results = outcomes
+            .into_iter()
+            .enumerate()
+            .map(|(index, outcome)| match outcome {
                 SeedOutcome::Inserted { id } => {
                     inserted += 1;
-                    results.push(SeedEntryResult {
+                    SeedEntryResult {
                         index,
                         outcome: "inserted",
                         id,
-                    });
+                    }
                 }
                 SeedOutcome::Duplicate { id } => {
                     duplicates += 1;
-                    results.push(SeedEntryResult {
+                    SeedEntryResult {
                         index,
                         outcome: "duplicate",
                         id,
-                    });
+                    }
                 }
-            }
-        }
+            })
+            .collect();
         Ok(Json(SeedResult {
             inserted,
             duplicates,

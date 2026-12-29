@@ -75,7 +75,7 @@ All routes except `/health` and `/` require `Authorization: Bearer <token>`.
 
 ```bash
 docker compose exec ferritina ferritina token issue --name pi                # all targets, read+write
-docker compose exec ferritina ferritina token issue --name readonly --read   # read-only
+docker compose exec ferritina ferritina token issue --name readonly --deny-write   # read-only
 docker compose exec ferritina ferritina token issue --name failures-only --targets failure
 docker compose exec ferritina ferritina token list
 docker compose exec ferritina ferritina token revoke --name pi

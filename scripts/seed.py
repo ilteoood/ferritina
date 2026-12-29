@@ -21,9 +21,9 @@ import urllib.request
 import urllib.error
 
 ENTRY_SEPARATOR = "\n§\n"
-FAILURE_HEADER = re.compile(r"^\[(?P<category>[a-z-]+)\]\s*")
+FAILURE_HEADER = re.compile(r"^\[(?P<category>[a-z/-]+)\]\s*")
 METADATA = re.compile(r"\s*<!--\s*created=[^>]*?-->\s*$")
-PROJECT_METADATA = re.compile(r",\s*project64=(?P<project>[A-Za-z0-9+/=]+)\s*$")
+PROJECT_METADATA = re.compile(r"project64=(?P<project>[A-Za-z0-9+/=]+)")
 
 FILE_TARGETS = {
     "MEMORY.md": "memory",
