@@ -1,0 +1,38 @@
+[package]
+name = "ferritina"
+version = "0.1.0"
+edition = "2024"
+description = "Low on memory? A hosted single-binary second brain for AI coding harnesses."
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+chrono = { version = "0.4", features = ["clock", "serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+hex = "0.4"
+http = "1"
+rand = "0.8"
+rmcp = { version = "~3.17", features = ["server", "macros", "transport-streamable-http-server"] }
+rusqlite = { version = "0.32", features = ["bundled", "chrono"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+
+[dev-dependencies]
+tower = "0.5"
+
+[lib]
+name = "ferritina"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ferritina"
+path = "src/main.rs"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
