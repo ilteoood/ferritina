@@ -13,7 +13,7 @@ use crate::auth::Principal;
 use crate::mcp;
 use crate::store::{
     Category, ListParams, Memory, MemoryStore, NewMemory, SearchParams, SeedEntryOutcome,
-    SeedError, SeedRequest, SeedRequestEntry, Target,
+    SeedError, SeedRequest, SeedRequestEntry, Target, deserialize_patch_field,
 };
 
 pub const UI_HTML: &str = include_str!("../ui/index.html");
@@ -54,10 +54,13 @@ pub struct SearchBody {
 #[derive(Deserialize)]
 pub struct UpdateBody {
     pub target: Option<Target>,
-    pub category: Option<Category>,
-    pub project: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    pub category: Option<Option<Category>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    pub project: Option<Option<String>>,
     pub content: Option<String>,
-    pub failure_reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    pub failure_reason: Option<Option<String>>,
 }
 
 #[derive(Serialize)]
@@ -262,22 +265,27 @@ pub async fn update_memory(
     {
         return Err(forbidden());
     }
-    let content = body.content.map(|content| {
-        let trimmed = content.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
+    let content = match body.content {
+        Some(content) => {
+            let trimmed = content.trim();
+            if trimmed.is_empty() {
+                return Err(StatusCode::BAD_REQUEST);
+            }
             Some(trimmed.to_string())
         }
-    });
+        None => None,
+    };
+    let project = body.project.unwrap_or_else(|| existing.project.clone());
+    let category = body.category.unwrap_or(existing.category);
+    let failure_reason = body
+        .failure_reason
+        .unwrap_or_else(|| existing.failure_reason.clone());
     let updated = NewMemory {
-        project: body.project.or(existing.project),
+        project,
         target: body.target.unwrap_or(existing.target),
-        category: body.category.or(existing.category),
-        content: content
-            .flatten()
-            .unwrap_or_else(|| existing.content.clone()),
-        failure_reason: body.failure_reason.or(existing.failure_reason),
+        category,
+        content: content.unwrap_or(existing.content),
+        failure_reason,
         tool_state: existing.tool_state,
         corrected_to: existing.corrected_to,
     };
@@ -421,5 +429,54 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn update_rejects_blank_content_and_clears_project() {
+        let (router, store) = app_with_store();
+        let token = store.issue_token("test", true, true, &[]).unwrap();
+        let id = store
+            .insert(&NewMemory {
+                project: Some("legacy".to_string()),
+                target: Target::Memory,
+                category: None,
+                content: "original content".to_string(),
+                failure_reason: None,
+                tool_state: None,
+                corrected_to: None,
+            })
+            .unwrap();
+
+        let blank = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/memories/{id}"))
+                    .header("host", "localhost")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"content":"   "}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(blank.status(), StatusCode::BAD_REQUEST);
+
+        let cleared = router
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/memories/{id}"))
+                    .header("host", "localhost")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"project":null}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cleared.status(), StatusCode::OK);
+        assert_eq!(store.get(id).unwrap().unwrap().project, None);
     }
 }

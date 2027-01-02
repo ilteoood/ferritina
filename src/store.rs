@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::Principal;
@@ -10,7 +10,7 @@ pub const SCHEMA: &str = r#"
   CREATE TABLE IF NOT EXISTS memories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     project TEXT,
-    target TEXT NOT NULL CHECK (target IN ('memory', 'user', 'failure')),
+    target TEXT NOT NULL CHECK (target IN ('memory', 'user', 'project', 'failure')),
     category TEXT CHECK (category IN ('failure', 'correction', 'insight', 'preference', 'convention', 'tool-quirk')),
     content TEXT NOT NULL,
     failure_reason TEXT,
@@ -63,6 +63,7 @@ pub const SCHEMA: &str = r#"
 pub enum Target {
     Memory,
     User,
+    Project,
     Failure,
 }
 
@@ -71,6 +72,7 @@ impl Target {
         match self {
             Target::Memory => "memory",
             Target::User => "user",
+            Target::Project => "project",
             Target::Failure => "failure",
         }
     }
@@ -79,12 +81,20 @@ impl Target {
         match value {
             "memory" => Some(Target::Memory),
             "user" => Some(Target::User),
+            "project" => Some(Target::Project),
             "failure" => Some(Target::Failure),
             _ => None,
         }
     }
 }
 
+pub fn deserialize_patch_field<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Category {
@@ -175,7 +185,18 @@ impl MemoryStore {
         let connection = Connection::open(path)?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
+        let legacy_target_check = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memories'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .is_some_and(|sql| !sql.contains("'project'"));
         connection.execute_batch(SCHEMA)?;
+        if legacy_target_check {
+            Self::migrate_project_target(&connection)?;
+        }
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
         })
@@ -183,6 +204,30 @@ impl MemoryStore {
 
     pub fn open_in_memory() -> rusqlite::Result<Self> {
         Self::open(":memory:")
+    }
+
+    fn migrate_project_target(connection: &Connection) -> rusqlite::Result<()> {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(
+            "DROP TRIGGER IF EXISTS memories_ai;
+             DROP TRIGGER IF EXISTS memories_ad;
+             DROP TRIGGER IF EXISTS memories_au;
+             DROP TABLE IF EXISTS memory_fts;
+             DROP INDEX IF EXISTS idx_memories_project;
+             DROP INDEX IF EXISTS idx_memories_target;
+             DROP INDEX IF EXISTS idx_memories_category;
+             DROP INDEX IF EXISTS idx_memories_scope_content;
+             ALTER TABLE memories RENAME TO memories_legacy;",
+        )?;
+        transaction.execute_batch(SCHEMA)?;
+        transaction.execute_batch(
+            "INSERT INTO memories (id, project, target, category, content, failure_reason, tool_state, corrected_to, created, last_referenced, hit_count, last_hit_at)
+             SELECT id, project, target, category, content, failure_reason, tool_state, corrected_to, created, last_referenced, hit_count, last_hit_at
+             FROM memories_legacy;
+             DROP TABLE memories_legacy;
+             INSERT INTO memory_fts(memory_fts) VALUES ('rebuild');",
+        )?;
+        transaction.commit()
     }
 
     fn connection(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -525,8 +570,6 @@ impl SeedSummary {
     }
 }
 
-use rusqlite::OptionalExtension;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -642,5 +685,60 @@ mod tests {
             .unwrap();
         assert_eq!(page.len(), 2);
         assert_eq!(page[0].content, "entry 4");
+    }
+
+    #[test]
+    fn open_migrates_legacy_target_check_for_project_target() {
+        let path = std::env::temp_dir().join(format!(
+            "ferritina-migration-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE memories (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        project TEXT,
+                        target TEXT NOT NULL CHECK (target IN ('memory', 'user', 'failure')),
+                        category TEXT CHECK (category IN ('failure', 'correction', 'insight', 'preference', 'convention', 'tool-quirk')),
+                        content TEXT NOT NULL,
+                        failure_reason TEXT,
+                        tool_state TEXT,
+                        corrected_to TEXT,
+                        created DATE NOT NULL,
+                        last_referenced DATE NOT NULL,
+                        hit_count INTEGER NOT NULL DEFAULT 0,
+                        last_hit_at DATE
+                    );
+                    CREATE VIRTUAL TABLE memory_fts USING fts5(content, content='memories', content_rowid='id', tokenize='trigram');
+                    CREATE TRIGGER memories_ai AFTER INSERT ON memories BEGIN
+                        INSERT INTO memory_fts(rowid, content) VALUES (new.id, new.content);
+                    END;
+                    INSERT INTO memories (target, content, created, last_referenced)
+                    VALUES ('memory', 'legacy row', '2025-01-01', '2025-01-01');",
+                )
+                .unwrap();
+        }
+
+        let store = MemoryStore::open(path.to_str().unwrap()).unwrap();
+        let legacy = store.get(1).unwrap().unwrap();
+        assert_eq!(legacy.content, "legacy row");
+        let mut project_memory = sample();
+        project_memory.target = Target::Project;
+        project_memory.project = Some("ferritina".to_string());
+        project_memory.content = "project target is accepted after migration".to_string();
+        let id = store.insert(&project_memory).unwrap();
+        let stored = store.get(id).unwrap().unwrap();
+        assert_eq!(stored.target, Target::Project);
+        assert_eq!(stored.project.as_deref(), Some("ferritina"));
+        drop(store);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
     }
 }

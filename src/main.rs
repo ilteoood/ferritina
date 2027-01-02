@@ -65,6 +65,7 @@ enum TokenCommands {
 enum TargetArg {
     Memory,
     User,
+    Project,
     Failure,
 }
 
@@ -73,6 +74,7 @@ impl From<TargetArg> for Target {
         match value {
             TargetArg::Memory => Target::Memory,
             TargetArg::User => Target::User,
+            TargetArg::Project => Target::Project,
             TargetArg::Failure => Target::Failure,
         }
     }
