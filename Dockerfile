@@ -16,9 +16,3 @@ USER nonroot:nonroot
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/ferritina", "serve"]
 
-FROM alpine:3.20 AS backup
-RUN apk add --no-cache sqlite aws-cli
-COPY scripts/backup.sh /usr/local/bin/backup.sh
-RUN chmod +x /usr/local/bin/backup.sh
-ENTRYPOINT ["/bin/sh", "-c"]
-CMD ["while true; do /usr/local/bin/backup.sh; sleep 3600; done"]
