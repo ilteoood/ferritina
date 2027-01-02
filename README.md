@@ -19,10 +19,6 @@ git clone https://github.com/ilteoood/ferritina && cd ferritina
 # 3. Configure
 cat > .env <<EOF
 FERRITINA_ALLOWED_HOSTS=memory.example.com
-S3_BUCKET=my-ferritina-backups
-AWS_ACCESS_KEY_ID=...
-AWS_SECRET_ACCESS_KEY=...
-AWS_DEFAULT_REGION=eu-central-1
 EOF
 
 # 4. TLS proxy (Caddy) — terminate TLS, reverse-proxy to ferritina
@@ -41,14 +37,8 @@ docker compose exec ferritina ferritina token issue --name pi
 # prints a 64-char hex token; configure it in each harness (see docs/harnesses.md)
 ```
 
-`compose.yml` runs two services on one named volume (`/data`):
-
-- **ferritina** — the server, healthchecked via `ferritina healthcheck` against `/health`
-- **backup** — hourly `sqlite3 .backup` snapshot uploaded to `s3://$S3_BUCKET/ferritina/`;
-  retention keeps the last 7 hourly + 7 daily snapshots (prunes everything older than 7 days)
-
-To restore: download a snapshot, replace `/data/ferritina.db` in the volume, restart
-the ferritina service.
+`docker-compose.yaml` runs the server on one named volume (`/data`), healthchecked via
+`ferritina healthcheck` against `/health`.
 
 ## Configuration
 

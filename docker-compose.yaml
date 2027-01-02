@@ -20,22 +20,5 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
 
-  backup:
-    build:
-      context: .
-      target: backup
-    restart: unless-stopped
-    depends_on:
-      ferritina:
-        condition: service_healthy
-    environment:
-      FERRITINA_DB_PATH: /data/ferritina.db
-      S3_BUCKET: ${S3_BUCKET:-}
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
-      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
-    volumes:
-      - ferritina-data:/data
-
 volumes:
   ferritina-data:
