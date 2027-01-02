@@ -102,7 +102,7 @@ Then `copilot mcp get ferritina`.
 
 - `memory_search` — before starting work, search by keyword; results are ranked by usage.
 - `memory_add` — after a correction, a failure, or a durable decision, store it with the
-  right `target` (`memory` | `user` | `failure`) and, for failures, `category` +
+  right `target` (`memory` | `user` | `project` | `failure`) and, for failures, `category` +
   `failure_reason`.
 - `memory_list` — browse by target/category/project; `memory_update` / `memory_delete`
   fix or remove stale entries by id.

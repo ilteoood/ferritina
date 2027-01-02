@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::auth::Principal;
 use crate::store::{
     Category, ListParams, Memory, MemoryStore, NewMemory, SearchParams, SeedEntryOutcome,
-    SeedError, SeedRequest, SeedRequestEntry, Target,
+    SeedError, SeedRequest, SeedRequestEntry, Target, deserialize_patch_field,
 };
 
 pub struct FerritinaTools {
@@ -105,10 +105,13 @@ pub struct ListArgs {
 pub struct UpdateArgs {
     pub id: i64,
     pub target: Option<Target>,
-    pub category: Option<Category>,
-    pub project: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    pub category: Option<Option<Category>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    pub project: Option<Option<String>>,
     pub content: Option<String>,
-    pub failure_reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    pub failure_reason: Option<Option<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -151,7 +154,7 @@ pub struct SeedResult {
 impl FerritinaTools {
     #[tool(
         name = "memory_add",
-        description = "Store a new memory. target is one of memory|user|failure; category for failure target is one of failure|correction|insight|preference|convention|tool-quirk."
+        description = "Store a new memory. target is one of memory|user|project|failure; category for failure target is one of failure|correction|insight|preference|convention|tool-quirk."
     )]
     async fn add(
         &self,
@@ -277,12 +280,17 @@ impl FerritinaTools {
             }
             None => None,
         };
+        let project = args.project.unwrap_or_else(|| existing.project.clone());
+        let category = args.category.unwrap_or(existing.category);
+        let failure_reason = args
+            .failure_reason
+            .unwrap_or_else(|| existing.failure_reason.clone());
         let updated = NewMemory {
-            project: args.project.or(existing.project),
+            project,
             target: args.target.unwrap_or(existing.target),
-            category: args.category.or(existing.category),
-            content: content.unwrap_or_else(|| existing.content.clone()),
-            failure_reason: args.failure_reason.or(existing.failure_reason),
+            category,
+            content: content.unwrap_or(existing.content),
+            failure_reason,
             tool_state: existing.tool_state,
             corrected_to: existing.corrected_to,
         };
@@ -550,5 +558,17 @@ mod tests {
             .await;
         assert!(result.is_err());
         assert_eq!(store.count().unwrap(), 0);
+    }
+
+    #[test]
+    fn update_args_distinguishes_omitted_and_null_fields() {
+        let omitted: UpdateArgs = serde_json::from_str(r#"{"id": 1}"#).unwrap();
+        assert_eq!(omitted.project, None);
+        let cleared: UpdateArgs =
+            serde_json::from_str(r#"{"id": 1, "project": null, "category": null}"#).unwrap();
+        assert_eq!(cleared.project, Some(None));
+        assert_eq!(cleared.category, Some(None));
+        let set: UpdateArgs = serde_json::from_str(r#"{"id": 1, "project": "ferritina"}"#).unwrap();
+        assert_eq!(set.project, Some(Some("ferritina".to_string())));
     }
 }
